@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SCP: Ночная смена</title>
+<style>
+body{margin:0;background:#080b0d;color:#d8e0dc;font:15px system-ui,sans-serif;text-align:center}
+canvas{display:block;width:100%;max-width:800px;margin:auto;touch-action:none}
+button,input{font:inherit;padding:10px 12px;margin:3px;border-radius:4px;border:1px solid #5d7a70;background:#14201d;color:#fff}
+</style></head><body>
+<!-- SCP-096 и мир SCP Foundation: scpwiki.com, лицензия CC BY-SA 3.0 -->
+<canvas id="c" width="800" height="600"></canvas>
+<div id="menu"><input id="nick" placeholder="Твой ник" maxlength="14"><br><button onclick="host()">Создать комнату</button><br><input id="code" placeholder="Код" maxlength="4" inputmode="numeric" size="6"><button onclick="join()">Войти</button></div>
+<div id="pad" hidden><button onclick="send({t:'e'})">Действие (E)</button><button onclick="send({t:'shot'})">Выстрел (пробел)</button></div>
+<div id="ui"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), g=$('c').getContext('2d');
+const rnd=a=>a[Math.random()*a.length|0], dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y), clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const ADJ=['Шепчущий','Ржавый','Пустой','Стеклянный','Спящий','Бумажный','Солёный','Зеркальный','Восковой','Немой'];
+const NOUN=['Манекен','Телефон','Шкаф','Пёс','Клоун','Фонарь','Почтальон','Ребёнок','Плащ','Доктор'];
+const ESS=[
+['Крадёт голоса','После теста лаборант охрип','В камере звучит чужой смех','Микрофон пишет, а динамик молчит'],
+['Питается светом','Лампы рядом тускнеют','В темноте он растёт','Батарейка фонаря села за секунду'],
+['Ходит, пока не смотрят','На записи он уже в другом углу','Царапины появляются между кадрами','Под взглядом застывает'],
+['Стирает память','Охранник забыл своё имя','В журнале пустые страницы','Кажется, этот тест уже делали'],
+['Замораживает','Стекло покрылось инеем','Пар изо рта','Чай в кружке стал льдом'],
+['Оживляет вещи','Стул сам сменил место','Ручка пишет без руки','Дверь вздыхает'],
+['Останавливает время','Часы встали','Капля висит в воздухе','Таймер мигает одной цифрой'],
+['Читает мысли','Отвечает раньше вопроса','Нарисовал твой дом','Знает пароль от сейфа'],
+['Создаёт двойников','В камере двое одинаковых','На камере лишний сотрудник','Отражение выходит с опозданием'],
+['Усыпляет','Дежурный зевает у стекла','Слышна колыбельная','Кофе не помогает']];
+const SHOP={gun:['Револьвер, 6 патронов',300],ammo:['6 патронов',80],boots:['Ботинки (скорость)',200],scan:['Сканер (убирает неверный ответ)',150],vest:['Бронежилет (1 удар)',250]};
+let peer,conn,isHost,me,S,seen=[],last='',I={x:0,y:0},keys={};
+
+function P(n){return{n:String(n||'Агент').slice(0,14),x:150,y:300,fx:1,fy:0,ix:0,iy:0,money:0,sal:100,dead:0,gun:0,ammo:0,boots:0,vest:0,scan:0,ready:0}}
+function nick(){return $('nick').value.trim()||'Агент'}
+function host(){
+  isHost=true;me='host';const code=String(1000+Math.random()*9000|0);
+  S={phase:'lobby',code,round:0,p:{host:P(nick())},msg:'Ждём команду',t:0,shots:[]};
+  $('menu').hidden=true;$('pad').hidden=false;
+  setInterval(()=>{tick();for(const id in peer?.connections||{})peer.connections[id].forEach(c=>c.open&&c.send(S))},50);
+  if(!window.Peer){S.msg='Нет связи: можно играть только одному';return}
+  peer=new Peer('scpnight-'+code);
+  peer.on('connection',c=>{c.on('data',d=>cmd(c.peer,d));c.on('close',()=>delete S.p[c.peer])});
+  peer.on('error',()=>S.msg='Ошибка сети. Обнови страницу и создай комнату заново');
+}
+function join(){
+  if(!window.Peer)return alert('Нет связи с сервером, проверь интернет');
+  peer=new Peer();
+  peer.on('error',()=>alert('Комната не найдена или нет связи. Обнови страницу'));
+  peer.on('open',id=>{me=id;conn=peer.connect('scpnight-'+$('code').value.trim());
+    conn.on('open',()=>{conn.send({t:'join',n:nick()});$('menu').hidden=true;$('pad').hidden=false});
+    conn.on('data',d=>S=d);conn.on('close',()=>alert('Хост вышел'))});
+}
+function send(m){isHost?cmd(me,m):conn&&conn.open&&conn.send(m)}
+
+function newRound(){
+  S.round++;S.tier=Math.ceil(S.round/4);S.phase='study';
+  const e=Math.random()*ESS.length|0;
+  let opts=[e];while(opts.length<S.tier+2){const k=Math.random()*ESS.length|0;if(!opts.includes(k))opts.push(k)}
+  opts.sort(()=>Math.random()-.5);
+  S.scp={id:'SCP-'+(1000+Math.random()*8000|0),name:rnd(ADJ)+' '+rnd(NOUN),e,color:'hsl('+(Math.random()*360|0)+',35%,55%)',opts:opts.map(i=>[i,ESS[i][0]])};
+  S.t=20*[90,70,50][S.tier-1];S.clues=[];S.cd=0;S.m=null;
+  for(const p of Object.values(S.p))Object.assign(p,{dead:0,ready:0,x:120+Math.random()*150,y:200+Math.random()*200});
+  S.msg='Раунд '+S.round+': подойди к стеклу и жми «Действие»';
+}
+function escape(){
+  S.phase='escape';S.t=400;S.m={x:560,y:300,hp:2+S.tier};
+  for(const p of Object.values(S.p))p.sal=Math.max(20,p.sal-30);
+  S.msg='ПОБЕГ! Зарплата понижена. Стреляйте или продержитесь 20 секунд';
+}
+function shop(msg){S.phase='shop';S.m=null;S.msg=msg;for(const p of Object.values(S.p))p.ready=0}
+function hurt(p){if(p.vest){p.vest=0;p.x=60;p.y=60}else{p.dead=1;p.rt=100}}
+function boss(){
+  S.phase='boss';S.wall=6;S.m={x:220,y:300,st:'cry',t:120};S.bx=720;S.by=300;S.hp=20;S.shots=[];
+  for(const p of Object.values(S.p))Object.assign(p,{dead:0,x:80,y:100+Math.random()*400,fx:-1,fy:0});
+  S.msg='ТРЕВОГА! Не смотрите на SCP-096. Жмите кнопки у стены и убегайте';
+}
+
+function cmd(id,m){
+  if(m.t=='join'){S.p[id]=P(m.n);return}
+  const p=S.p[id];if(!p)return;
+  if(m.t=='in'){const l=Math.hypot(m.x,m.y)||1;p.ix=m.x/l||0;p.iy=m.y/l||0}
+  if(m.t=='start'&&S.phase=='lobby')newRound();
+  if(m.t=='ans'&&S.phase=='study'&&!p.dead&&S.clues.length){
+    if(m.v!==S.scp.e)return escape();
+    const old=seen.includes(m.v);if(!old)seen.push(m.v);
+    for(const q of Object.values(S.p)){q.money+=old?100:q.sal;q.sal+=20}
+    shop(old?'Верно! Такая суть уже была: премия $100':'Верно! Зарплата выдана и повышена');
+  }
+  if(m.t=='buy'&&S.phase=='shop'&&Object.hasOwn(SHOP,m.v)){
+    const k=m.v,c=SHOP[k][1];
+    if(p.money<c||(k=='ammo'&&!p.gun)||(k!='ammo'&&p[k]))return;
+    p.money-=c;if(k!='ammo')p[k]=1;if(k=='gun'||k=='ammo')p.ammo+=6;
+  }
+  if(m.t=='next'&&S.phase=='shop'){p.ready=1;next()}
+  if(m.t=='meet'&&S.phase=='meet'){if(!S.asked){S.asked=1;S.msg='Начальник: «Повышение? Нет. Идите работать!»'}else boss()}
+  if(m.t=='e'&&!p.dead){
+    if(S.phase=='study'&&p.x>390&&!S.cd&&S.clues.length<(S.tier==3?2:3)){S.clues.push(ESS[S.scp.e][S.clues.length+1]);S.cd=60;
+      if(p.scan&&S.clues.length==1){const w=S.scp.opts.findIndex(o=>o[0]!=S.scp.e);S.scp.opts.splice(w,1)}}
+    if(S.phase=='boss'&&S.m.st=='idle'){const y=[100,300,500].find(y=>Math.hypot(p.x-560,p.y-y)<50);if(y)charge(600,y)}
+  }
+  if(m.t=='shot'&&!p.dead){
+    const end=S.phase=='final';
+    if(!end&&(S.phase!='escape'||!p.gun||p.ammo<1))return;
+    const to=end?{x:S.bx,y:S.by}:S.m;if(!end)p.ammo--;
+    S.shots.push({x:p.x,y:p.y,a:to.x,b:to.y,t:4});
+    if(end){if(--S.hp<=0){S.phase='win';S.msg='Начальник повержен. Смена окончена. Победа!'}}
+    else if(--S.m.hp<=0)shop('SCP обезврежен. Награды нет, но все живы для следующего раунда');
+  }
+}
+function next(){
+  if(!Object.values(S.p).every(p=>p.ready))return;
+  if(S.round<12)newRound();else{S.phase='meet';S.asked=0;S.msg='Собрание у начальника после 12 раундов'}
+}
+function charge(x,y){const m=S.m,l=Math.hypot(x-m.x,y-m.y)||1;m.st='aim';m.t=25;m.dx=(x-m.x)/l;m.dy=(y-m.y)/l}
+
+function tick(){
+  const all=Object.values(S.p),alive=all.filter(p=>!p.dead),fight=S.phase=='boss'||S.phase=='final';
+  S.shots=S.shots.filter(s=>--s.t>0);
+  for(const p of all){
+    if(p.dead){if(fight&&--p.rt<=0){p.dead=0;p.x=60;p.y=60}continue}
+    if(p.ix||p.iy){p.fx=p.ix;p.fy=p.iy}
+    const v=p.boots?6:4.5,max=S.phase=='study'?480:S.phase=='final'?590:S.phase=='boss'?590:780;
+    p.x=clamp(p.x+p.ix*v,20,max);p.y=clamp(p.y+p.iy*v,20,580);
+  }
+  if(S.phase=='study'){if(S.cd)S.cd--;if(--S.t<=0)escape()}
+  else if(S.phase=='escape'){
+    const m=S.m,q=alive.sort((a,b)=>dist(a,m)-dist(b,m))[0];
+    if(!q||--S.t<=0)return shop(q?'Охрана поймала SCP':'Вся команда выбыла до конца раунда');
+    const d=dist(q,m)||1,v=2+S.tier*.6;m.x+=(q.x-m.x)/d*v;m.y+=(q.y-m.y)/d*v;
+    if(d<28){hurt(q);m.x=700;m.y=300}
+  } else if(S.phase=='boss'){
+    const m=S.m;
+    if(m.st=='idle'){const q=alive.find(p=>{const d=dist(p,m)||1;return((m.x-p.x)*p.fx+(m.y-p.y)*p.fy)/d>.8});if(q)charge(q.x,q.y)}
+    else if(m.st=='run'){
+      m.x+=m.dx*11;m.y+=m.dy*11;
+      alive.forEach(p=>dist(p,m)<34&&hurt(p));
+      if(m.x<30||m.x>575||m.y<30||m.y>570){
+        const hit=m.x>575;m.x=clamp(m.x,30,575);m.y=clamp(m.y,30,570);m.st='rest';m.t=40;
+        if(hit&&--S.wall<=0){S.phase='final';m.st='cry';S.msg='Стена пала! Начальник: «Ну блин…» Расстреляйте его, он отстреливается'}
+        else if(hit&&S.wall==3){m.st='cry';m.t=100}
+      }
+    } else if(--m.t<=0){if(m.st=='aim')m.st='run';else m.st='idle'}
+  } else if(S.phase=='final'){
+    if(++S.t%25==0&&alive.length){const q=rnd(alive);S.shots.push({x:S.bx,y:S.by,a:q.x,b:q.y,t:12,aim:1})}
+    for(const s of S.shots)if(s.aim&&s.t==1)alive.forEach(p=>Math.hypot(p.x-s.a,p.y-s.b)<25&&!p.dead&&hurt(p));
+  }
+}
+
+const box=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
+const dot=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
+const line=(x,y,a,b,c,w)=>{g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.moveTo(x,y);g.lineTo(a,b);g.stroke()};
+const text=(s,x,y,n=16,c='#fff')=>{g.fillStyle=c;g.font=n+'px system-ui';g.textAlign='center';g.fillText(s,x,y)};
+function man(x,y,c,name){dot(x+5,y+8,16,'#0007');dot(x,y+3,15,c);dot(x,y-7,9,'#c9a287');text(name,x,y-24,13)}
+function shy(x,y,cry){
+  dot(x,y+42,20,'#0007');const c='#d9d6cf';
+  line(x,y,x-12,y+44,c,7);line(x,y,x+12,y+44,c,7);line(x,y-32,x,y+4,c,15);dot(x,y-44,12,c);
+  if(cry){line(x,y-26,x-20,y-12,c,5);line(x-20,y-12,x-5,y-44,c,5);line(x,y-26,x+20,y-12,c,5);line(x+20,y-12,x+5,y-44,c,5);
+    const d=Date.now()/20%30;dot(x-6,y-36+d,2,'#8cf');dot(x+6,y-36+(d+15)%30,2,'#8cf')}
+  else{line(x,y-26,x-34,y+26,c,5);line(x,y-26,x+34,y+26,c,5);box(x-4,y-42,8,13,'#200')}
+}
+function building(){
+  box(0,0,800,600,'#0b1418');dot(680,90,40,'#cfd8d0');box(0,470,800,130,'#111a17');
+  box(130,200,540,270,'#3b4644');box(300,120,200,80,'#323c3a');line(400,120,400,60,'#667',4);dot(400,60,6,'#f33');
+  for(let i=0;i<21;i++)box(160+i%7*75,230+(i/7|0)*65,34,32,i%5?'#d9c97a':'#18211f');
+  box(370,405,60,65,'#0d1110');text('SCP FOUNDATION',400,175,22);text('Объект 17. Ночная смена',400,540,20);
+}
+function draw(){
+  requestAnimationFrame(draw);
+  if(!S||S.phase=='lobby'){building();if(S)text('Код комнаты: '+S.code,400,580,28,'#9f9');return}
+  const f=S.phase,arena=f=='boss'||f=='final';
+  box(0,0,800,600,'#202a2b');
+  for(let i=0;i<800;i+=50){line(i,0,i,600,'#fff1',1);line(0,i,800,i,'#fff1',1)}
+  if(arena){
+    box(600,0,200,600,'#2d2420');
+    if(S.wall>0){box(595,0,22,600,'#68706e');for(let i=S.wall;i<6;i++)line(595,40+i*95,617,120+i*80,'#000',4)}
+    for(const y of [100,300,500]){dot(560,y,16,'#c22');text('E',560,y+5)}
+    if(S.hp>0){man(S.bx,S.by,'#222','Начальник '+S.hp+' HP')}
+    shy(S.m.x,S.m.y,S.m.st=='cry');
+    if(S.m.st=='aim')text('!',S.m.x,S.m.y-70,40,'#f44');
+  }else{
+    box(500,60,280,480,'#141a1c');g.strokeStyle='#8cd';g.lineWidth=6;g.strokeRect(500,60,280,480);text('Камера содержания',640,45);
+    if(f=='study'||f=='escape'){const m=S.m||{x:640,y:300};dot(m.x+6,m.y+10,30,'#0007');dot(m.x,m.y,28,S.scp.color);dot(m.x-9,m.y-6,4,'#000');dot(m.x+9,m.y-6,4,'#000');text(S.scp.name,m.x,m.y+52)}
+  }
+  for(const id in S.p){const p=S.p[id];if(p.dead)continue;
+    if(arena){g.fillStyle='#ff92';g.beginPath();g.moveTo(p.x,p.y);const a=Math.atan2(p.fy,p.fx);g.arc(p.x,p.y,110,a-.64,a+.64);g.fill()}
+    man(p.x,p.y,id==me?'#e90':'#37a',p.n)}
+  for(const s of S.shots)line(s.x,s.y,s.a,s.b,s.aim?'#f54':'#ff8',s.aim?2:4);
+  const q=S.p[me]||{x:400,y:300},v=g.createRadialGradient(q.x,q.y,90,q.x,q.y,620);
+  v.addColorStop(0,'#0000');v.addColorStop(1,'#000c');box(0,0,800,600,v);
+  if(f=='escape'||arena&&Date.now()%800<400)box(0,0,800,600,'#f002');
+}
+const btn=(label,m)=>`<button onclick='send(${JSON.stringify(m)})'>${label}</button>`;
+setInterval(()=>{
+  if(!S||!S.p[me])return;
+  const p=S.p[me],f=S.phase;
+  let h=`<p><b>${S.msg}</b><p>Деньги $${p.money}, зарплата $${p.sal}, патроны ${p.ammo}${p.dead?', ты выбыл':''}<br>`;
+  if(f=='lobby')h+='Игроки: '+Object.values(S.p).map(q=>esc(q.n)).join(', ')+'<br>'+(isHost?btn('Начать смену',{t:'start'}):'Ждём хоста');
+  if(f=='study')h+=`${S.scp.id}, осталось ${Math.ceil(S.t/20)} с<br>${S.clues.map(c=>'• '+c).join('<br>')}<br>`+(S.clues.length?'В чём суть? Отвечает первый нажавший:<br>'+S.scp.opts.map(o=>btn(o[1],{t:'ans',v:o[0]})).join(''):'');
+  if(f=='shop')h+='Перерыв. Магазин:<br>'+Object.entries(SHOP).map(([k,[n,c]])=>btn(n+' $'+c,{t:'buy',v:k})).join('')+'<br>'+btn(p.ready?'Ждём остальных':'Я готов',{t:'next'});
+  if(f=='meet')h+=btn(S.asked?'Достать револьверы':'Попросить повышение',{t:'meet'});
+  if(f=='boss')h+='Прочность стены: '+S.wall;
+  if(h!=last)$('ui').innerHTML=last=h;
+},150);
+
+function move(x,y){if(x!=I.x||y!=I.y){I={x,y};send({t:'in',x,y})}}
+onkeydown=onkeyup=e=>{
+  if(e.target.tagName=='INPUT')return;
+  const down=e.type=='keydown';keys[e.code]=down;
+  if(down&&!e.repeat&&e.code=='KeyE')send({t:'e'});
+  if(down&&!e.repeat&&e.code=='Space'){e.preventDefault();send({t:'shot'})}
+  const k=(a,b)=>keys[a]||keys[b]?1:0;
+  move(k('KeyD','ArrowRight')-k('KeyA','ArrowLeft'),k('KeyS','ArrowDown')-k('KeyW','ArrowUp'));
+};
+let o;const c=$('c');
+c.onpointerdown=e=>{o=e;c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{if(o){const x=e.clientX-o.clientX,y=e.clientY-o.clientY;if(Math.hypot(x,y)>12)move(x,y)}};
+c.onpointerup=c.onpointercancel=()=>{o=null;move(0,0)};
+draw();
+</script></body></html>
